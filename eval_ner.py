@@ -42,11 +42,32 @@ def load_fixture():
 
 def run() -> Tuple[float, float, float, list]:
     """Run the harness end-to-end. Returns (precision, recall, f1, per_doc_results)."""
-    # TODO: implement per the methodology.
-    # Steps:
-    #   1. Load the gold fixture.
-    #   2. For each document, POST /extract and collect the returned entities.
-    #   3. Build per-document prediction and gold mappings keyed by document_id.
-    #   4. Compute micro-averaged F1 across all documents and return the scores
-    #      plus per-document data for the report.
-    raise NotImplementedError
+    fixture = load_fixture()
+    predictions_by_doc = {}
+    gold_by_doc = {}
+    per_doc_results = []
+
+    for doc in fixture:
+        doc_id = doc["document_id"]
+        text = doc["text"]
+        gold_entities = doc["gold_entities"]
+        gold_by_doc[doc_id] = gold_entities
+
+        resp = httpx.post(f"{API_URL}/extract", json={"text": text}, timeout=30.0)
+        resp.raise_for_status()
+        pred_entities = resp.json().get("entities", [])
+        predictions_by_doc[doc_id] = pred_entities
+
+        from lib.ner_scorer import score_document
+        tp, fp, fn = score_document(pred_entities, gold_entities)
+        doc_f1 = 2 * tp / (2 * tp + fp + fn) if (tp + fp + fn) > 0 else 0.0
+        per_doc_results.append({
+            "document_id": doc_id,
+            "tp": tp,
+            "fp": fp,
+            "fn": fn,
+            "f1": doc_f1,
+        })
+
+    precision, recall, f1 = compute_micro_f1(predictions_by_doc, gold_by_doc)
+    return precision, recall, f1, per_doc_results
