@@ -40,13 +40,51 @@ def load_fixture():
 
 def run() -> Tuple[float, list]:
     """Run the harness end-to-end. Returns (exact_match_rate, per_question_results)."""
-    # TODO: implement per the methodology.
-    # Steps:
-    #   1. Load the fixture.
-    #   2. For each question, POST /kg/query with {"question": q}.
-    #   3. If the response is 422 with UnsupportedQueryError, mark the question
-    #      "excluded" -- do not count it in the denominator.
-    #   4. Otherwise, read the returned cypher field, normalize both predicted
-    #      and gold via lib.cypher_normalizer.normalize_cypher, compare.
-    #   5. Aggregate exact-match rate = matched / (total - excluded).
-    raise NotImplementedError
+    fixture = load_fixture()
+    per_question_results = []
+    matched = 0
+    supported = 0
+
+    for q in fixture:
+        qid = q["question_id"]
+        question = q["question"]
+        gold_cypher = q["gold_cypher"]
+        result = {
+            "question_id": qid,
+            "question": question,
+            "gold_cypher": gold_cypher,
+        }
+
+        try:
+            resp = httpx.post(f"{API_URL}/kg/query", json={"question": question}, timeout=30.0)
+            if resp.status_code == 422:
+                detail = resp.json().get("detail", {})
+                if detail.get("reason") == "UnsupportedQueryError":
+                    result["status"] = "excluded"
+                    result["match"] = None
+                    per_question_results.append(result)
+                    continue
+                else:
+                    resp.raise_for_status()
+            resp.raise_for_status()
+            body = resp.json()
+            pred_cypher = body.get("cypher", "")
+            normalized_pred = normalize_cypher(pred_cypher)
+            normalized_gold = normalize_cypher(gold_cypher)
+            is_match = normalized_pred == normalized_gold
+            result["predicted_cypher"] = pred_cypher
+            result["match"] = is_match
+            result["status"] = "answered"
+            supported += 1
+            if is_match:
+                matched += 1
+        except Exception as exc:
+            result["status"] = "error"
+            result["match"] = False
+            result["error"] = str(exc)
+            supported += 1
+
+        per_question_results.append(result)
+
+    exact_match_rate = matched / supported if supported > 0 else 0.0
+    return exact_match_rate, per_question_results
